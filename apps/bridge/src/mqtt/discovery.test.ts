@@ -55,3 +55,37 @@ describe("room temperature discovery", () => {
     }
   });
 });
+
+describe("templates for missing values (#80)", () => {
+  // Two U-modules with unconnected analog inputs ("--°C" → null).
+  const io = {
+    master: { rz: [0, 1, 0, 0], relay: [0, 0], di: [0] },
+    umodules: {
+      umodule0: { relay: [0, 0, 0, 0], di: [0, 0, 0, 0], aiC: [null, null, 21.5, null], aoPct: 0 },
+      umodule1: { relay: [0, 0, 0, 0], di: [0, 0, 0, 0], aiC: [18.2, 30.1, null, null], aoPct: 0 },
+    },
+  };
+  const rooms = seedRooms.map((r, i) => ({ ...r, remoteTemperature: i === 0 ? 23.8 : null }));
+  const templates = buildAllDiscovery({ ...ctx, exposeCalibration: true }, rooms, seedSystem, io).flatMap((m) =>
+    Object.entries(m.payload as Record<string, unknown>)
+      .filter(([k, v]) => k.endsWith("template") && typeof v === "string")
+      .map(([k, v]) => ({ topic: m.topic, key: k, tpl: v as string })),
+  );
+
+  it("never renders the text 'unknown', which HA rejects for numeric entities", () => {
+    expect(templates.filter((t) => /unknown/.test(t.tpl))).toEqual([]);
+  });
+
+  it("renders None for every null branch", () => {
+    const nullBranches = templates.filter((t) => /is none %\}/.test(t.tpl));
+    expect(nullBranches.length).toBeGreaterThan(0);
+    for (const t of nullBranches) {
+      expect(t.tpl, `${t.topic} ${t.key}`).toMatch(/is none %\}None\{%/);
+    }
+  });
+
+  it("still publishes a sensor for every AI channel, connected or not", () => {
+    const ai = templates.filter((t) => /_ai_\d\/config$/.test(t.topic));
+    expect(ai).toHaveLength(8);
+  });
+});
