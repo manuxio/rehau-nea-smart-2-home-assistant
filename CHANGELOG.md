@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 6.2.1 — 2026-11-14
 
+- **No more "non-numeric value: 'unknown'" errors in Home Assistant (#80).**
+  When a reading was missing, the entities' templates produced the text
+  `unknown`, which Home Assistant rejects for temperature and humidity
+  entities, logging an error on every update. They now produce `None`,
+  which HA shows as "unknown" without errors. Most visible on U-module
+  analog inputs with no probe connected (shown as `--°C` on the base
+  station); it also covered room temperature, humidity and setpoint,
+  the remote temperature and the calibration offsets. Thanks @aedus78.
 - **Removed the unused Expo / React Native app (`apps/mobile`).** It was
   a WebView shell around the web app that never shipped. The web app's
   native-shell hooks ("Switch installation" on the login and System

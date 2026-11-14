@@ -3823,16 +3823,17 @@ var buildRoomClimate = (ctx, room, system) => {
       unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}`,
       availability_topic: ctx.topics.availability,
       current_temperature_topic: ctx.topics.roomState(room.id),
-      // Render Python `None` for the no-defaults nullable fields so HA shows
-      // "unavailable" instead of "0" / blank. Otherwise an un-polled Room
-      // would surface phantom 0°C readings in HA dashboards.
-      current_temperature_template: "{% if value_json.temperature is none %}unknown{% else %}{{ value_json.temperature }}{% endif %}",
+      // Render "None" for the no-defaults nullable fields, so an un-polled room
+      // doesn't surface phantom 0°C readings. HA's MQTT climate and sensor treat
+      // "None" as "no value" (unknown); any other text, such as 'unknown', is
+      // rejected as a non-numeric reading (#80).
+      current_temperature_template: "{% if value_json.temperature is none %}None{% else %}{{ value_json.temperature }}{% endif %}",
       current_humidity_topic: ctx.topics.roomState(room.id),
-      current_humidity_template: "{% if value_json.humidity is none %}unknown{% else %}{{ value_json.humidity }}{% endif %}",
+      current_humidity_template: "{% if value_json.humidity is none %}None{% else %}{{ value_json.humidity }}{% endif %}",
       temperature_state_topic: ctx.topics.roomState(room.id),
       // Whichever season is active populates one slot; the other is null.
       // Pick whichever is non-none. (See poller pollRoomDetail routing.)
-      temperature_state_template: "{% set sp = value_json.setpointHeating if value_json.setpointHeating is not none else value_json.setpointCooling %}{% if sp is none %}unknown{% else %}{{ sp }}{% endif %}",
+      temperature_state_template: "{% set sp = value_json.setpointHeating if value_json.setpointHeating is not none else value_json.setpointCooling %}{% if sp is none %}None{% else %}{{ sp }}{% endif %}",
       temperature_command_topic: ctx.topics.roomSetpointSet(room.id),
       // Range matches the active season — heating 5–31, cooling 15–35.
       // REHAU's <input id="RSH"> enforces the same bounds on the device
@@ -3871,7 +3872,7 @@ var buildRoomTemperatureSensor = (ctx, room) => ({
     name: `${room.name} temperatura`,
     unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}_temperature`,
     state_topic: ctx.topics.roomState(room.id),
-    value_template: "{% if value_json.temperature is none %}unknown{% else %}{{ value_json.temperature }}{% endif %}",
+    value_template: "{% if value_json.temperature is none %}None{% else %}{{ value_json.temperature }}{% endif %}",
     unit_of_measurement: "\xB0C",
     device_class: "temperature",
     state_class: "measurement",
@@ -3885,7 +3886,7 @@ var buildRoomHumiditySensor = (ctx, room) => ({
     name: `${room.name} umidit\xE0`,
     unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}_humidity`,
     state_topic: ctx.topics.roomState(room.id),
-    value_template: "{% if value_json.humidity is none %}unknown{% else %}{{ value_json.humidity }}{% endif %}",
+    value_template: "{% if value_json.humidity is none %}None{% else %}{{ value_json.humidity }}{% endif %}",
     unit_of_measurement: "%",
     device_class: "humidity",
     state_class: "measurement",
@@ -3899,7 +3900,7 @@ var buildRoomRemoteTemperatureSensor = (ctx, room) => ({
     name: `${room.name} temperatura sonda remota`,
     unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}_remote_temperature`,
     state_topic: ctx.topics.roomState(room.id),
-    value_template: "{% if value_json.remoteTemperature is none %}unknown{% else %}{{ value_json.remoteTemperature }}{% endif %}",
+    value_template: "{% if value_json.remoteTemperature is none %}None{% else %}{{ value_json.remoteTemperature }}{% endif %}",
     unit_of_measurement: "\xB0C",
     device_class: "temperature",
     state_class: "measurement",
@@ -4067,7 +4068,7 @@ var buildRoomTempCalibrationSensor = (ctx, room) => ({
     name: `${room.name} \xB7 offset temperatura`,
     unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}_cal_temp`,
     state_topic: ctx.topics.roomState(room.id),
-    value_template: "{% if value_json.calibrationTemp is none %}unknown{% else %}{{ value_json.calibrationTemp }}{% endif %}",
+    value_template: "{% if value_json.calibrationTemp is none %}None{% else %}{{ value_json.calibrationTemp }}{% endif %}",
     unit_of_measurement: "\xB0C",
     device_class: "temperature",
     state_class: "measurement",
@@ -4083,7 +4084,7 @@ var buildRoomHumidityCalibrationSensor = (ctx, room) => ({
     name: `${room.name} \xB7 offset umidit\xE0`,
     unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${room.id}_cal_humidity`,
     state_topic: ctx.topics.roomState(room.id),
-    value_template: "{% if value_json.calibrationHumidity is none %}unknown{% else %}{{ value_json.calibrationHumidity }}{% endif %}",
+    value_template: "{% if value_json.calibrationHumidity is none %}None{% else %}{{ value_json.calibrationHumidity }}{% endif %}",
     unit_of_measurement: "%",
     state_class: "measurement",
     entity_category: "diagnostic",
@@ -4218,8 +4219,10 @@ var buildIODiscovery = (ctx, io) => {
           name: `${pretty} \xB7 AI ${i + 1} (temperatura)`,
           unique_id: `rehau_${ctx.installationSlug}_${ctx.deviceId}_${slug}_ai_${i + 1}`,
           state_topic: ioTopic,
-          // Skip "null" values via the template (HA marks the entity as unavailable).
-          value_template: `{% set v = ${pathPrefix}.aiC[${i}] %}{% if v is none %}{{ 'unknown' }}{% else %}{{ v }}{% endif %}`,
+          // An input without a probe reads "--°C" → null. Render "None", the
+          // only value HA's MQTT sensor treats as "no reading": any other text
+          // (e.g. 'unknown') is rejected for a temperature sensor (#80).
+          value_template: `{% set v = ${pathPrefix}.aiC[${i}] %}{% if v is none %}None{% else %}{{ v }}{% endif %}`,
           unit_of_measurement: "\xB0C",
           device_class: "temperature",
           state_class: "measurement",
