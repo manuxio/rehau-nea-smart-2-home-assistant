@@ -1,3 +1,5 @@
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/manuxio)
+
 # REHAU Nea Smart 2.0 — local control & Home Assistant
 
 **Control your REHAU Nea Smart 2.0 heating and cooling locally, without
@@ -103,3 +105,7 @@ MIT.
 
 REHAU® and Nea Smart® are trademarks of REHAU AG. This is an independent
 project, not affiliated with or endorsed by REHAU.
+
+## Support
+
+If this project saves you time, you can [buy me a coffee](https://buymeacoffee.com/manuxio).
