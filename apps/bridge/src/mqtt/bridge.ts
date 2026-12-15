@@ -10,7 +10,7 @@ import type { Commander } from "../core/commander.js";
 import type { Store } from "../core/store.js";
 import type { Logger } from "../observability/log.js";
 import { TypedMqttClient } from "./client.js";
-import { buildAllDiscovery, type DiscoveryContext } from "./discovery.js";
+import { buildAllDiscovery, buildLegacySlaveUmoduleCleanup, type DiscoveryContext } from "./discovery.js";
 import { matchCommand, slugify, topics, type Topics } from "./topics.js";
 
 export interface MqttBridgeOptions {
@@ -127,6 +127,10 @@ export class MqttBridge {
     const io = this.o.store.getIO();
     const ioSig = io
       ? `m:${io.master.rz.length}/${io.master.relay.length}/${io.master.di.length}|` +
+        Object.entries(io.slaves ?? {})
+          .map(([k, b]) => `${k}:${b.rz.length}/${b.relay.length}/${b.di.length}`)
+          .join(",") +
+        "|" +
         Object.entries(io.umodules)
           .map(([k, v]) => `${k}:${v.relay.length}/${v.di.length}/${v.aiC.length}`)
           .join(",")
@@ -165,6 +169,9 @@ export class MqttBridge {
     const messages = buildAllDiscovery(ctx, this.o.store.listRooms(), this.o.store.getSystem(), this.o.store.getIO());
     for (const m of messages) {
       this.mqtt.publish(m.topic, m.payload as object, { retain: true });
+    }
+    for (const m of buildLegacySlaveUmoduleCleanup(ctx, this.o.store.getIO())) {
+      this.mqtt.publish(m.topic, m.payload as string, { retain: true });
     }
     const reason = previous === null ? "initial" : "capabilities-changed";
     this.o.logger.info(

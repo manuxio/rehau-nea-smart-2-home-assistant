@@ -1941,8 +1941,9 @@ var parseHeatCurve = (html) => {
 var parseIO = (html) => {
   const $ = cheerio.load(html);
   const master = { rz: [], relay: [], di: [] };
+  const slaves = {};
   const umodules = {};
-  let target = null;
+  let baseData = null;
   let umoduleData = null;
   const parseList = (text) => {
     const after = text.split(":").slice(1).join(":");
@@ -1956,31 +1957,41 @@ var parseIO = (html) => {
     const $el = $(el);
     if (el.type === "tag" && el.name === "h3") {
       const t2 = $el.text().trim();
-      if (/master/i.test(t2)) {
-        target = "master";
-        umoduleData = null;
+      baseData = null;
+      umoduleData = null;
+      const slave = /^slave\s*(\d+)\s*$/i.exec(t2);
+      if (/^master\b/i.test(t2)) {
+        baseData = master;
+      } else if (slave) {
+        baseData = { rz: [], relay: [], di: [] };
+        slaves[`slave${slave[1]}`] = baseData;
       } else {
         const m = /(\d+)\s*$/.exec(t2);
         if (m) {
-          const key = `umodule${m[1]}`;
           umoduleData = { relay: [], di: [], aiC: [], aoPct: 0 };
-          umodules[key] = umoduleData;
-          target = key;
+          umodules[`umodule${m[1]}`] = umoduleData;
         }
       }
       return;
     }
     const t = $el.text();
-    if (/RZ\s*1\s*-\s*8/i.test(t) && target === "master") {
-      master.rz = parseList(t);
-    } else if (/RELAY\s*1\s*-\s*4/i.test(t)) {
-      const nums = parseList(t);
-      if (target === "master") master.relay = nums;
-      else if (umoduleData) umoduleData.relay = nums;
-    } else if (/DI\s*1\s*-\s*4/i.test(t)) {
-      const nums = parseList(t);
-      if (target === "master") master.di = nums;
-      else if (umoduleData) umoduleData.di = nums;
+    const range = /^\s*(RZ|RELAY|DI)\s*(\d+)\s*-\s*(\d+)\s*:/i.exec(t);
+    if (range) {
+      const kind = range[1].toLowerCase();
+      const from = Number(range[2]);
+      const to = Number(range[3]);
+      const nums = parseList(t).slice(0, Math.max(0, to - from + 1));
+      if (baseData) {
+        const arr = baseData[kind];
+        nums.forEach((n, i) => {
+          arr[from - 1 + i] = n;
+        });
+      } else if (umoduleData && kind !== "rz") {
+        const arr = umoduleData[kind];
+        nums.forEach((n, i) => {
+          arr[from - 1 + i] = n;
+        });
+      }
     } else if (/AI\s*1\s*-\s*4/i.test(t) && umoduleData) {
       umoduleData.aiC = parseAiC(t);
     } else if (/^\s*AO\s*:/i.test(t) && umoduleData) {
@@ -1988,7 +1999,16 @@ var parseIO = (html) => {
       if (m) umoduleData.aoPct = Number(m[1]);
     }
   });
-  return { master, umodules };
+  const dense = (b) => ({
+    rz: Array.from(b.rz, (n) => n ?? 0),
+    relay: Array.from(b.relay, (n) => n ?? 0),
+    di: Array.from(b.di, (n) => n ?? 0)
+  });
+  const out = { master: dense(master), umodules };
+  if (Object.keys(slaves).length > 0) {
+    out.slaves = Object.fromEntries(Object.entries(slaves).map(([k, b]) => [k, dense(b)]));
+  }
+  return out;
 };
 var parseSystemInfo = (html) => {
   const $ = cheerio.load(html);
@@ -2895,12 +2915,15 @@ var calibrationWriteSchema = z3.object({
   outdoor: z3.number().min(-10).max(10).optional(),
   rooms: z3.array(roomCalibrationSchema).optional()
 });
+var baseIOSchema = z3.object({
+  rz: z3.array(z3.number()),
+  relay: z3.array(z3.number()),
+  di: z3.array(z3.number())
+});
 var ioSchema = z3.object({
-  master: z3.object({
-    rz: z3.array(z3.number()),
-    relay: z3.array(z3.number()),
-    di: z3.array(z3.number())
-  }),
+  master: baseIOSchema,
+  /** Slave bases of a multi-base install, keyed "slave1", "slave2", ... */
+  slaves: z3.record(z3.string(), baseIOSchema).optional(),
   umodules: z3.record(
     z3.string(),
     z3.object({
@@ -4156,35 +4179,48 @@ var buildIODiscovery = (ctx, io) => {
       device: deviceBlock(ctx)
     }
   });
-  for (let i = 0; i < io.master.rz.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_rz_${i + 1}`,
-        `Master \xB7 Zona ${i + 1} (RZ)`,
-        `{{ value_json.master.rz[${i}] | int }}`,
-        "mdi:valve"
-      )
-    );
-  }
-  for (let i = 0; i < io.master.relay.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_relay_${i + 1}`,
-        `Master \xB7 Rel\xE8 ${i + 1}`,
-        `{{ value_json.master.relay[${i}] | int }}`,
-        "mdi:electric-switch"
-      )
-    );
-  }
-  for (let i = 0; i < io.master.di.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_di_${i + 1}`,
-        `Master \xB7 Ingresso ${i + 1} (DI)`,
-        `{{ value_json.master.di[${i}] | int }}`,
-        "mdi:electric-switch-closed"
-      )
-    );
+  const bases = [
+    ["master", "Master", "value_json.master", io.master],
+    ...Object.entries(io.slaves ?? {}).map(
+      ([key, b]) => [
+        key.replace(/[^A-Za-z0-9]+/g, "_").toLowerCase(),
+        key.replace(/^slave/, "Slave "),
+        `value_json.slaves['${key}']`,
+        b
+      ]
+    )
+  ];
+  for (const [slug, pretty, path, b] of bases) {
+    for (let i = 0; i < b.rz.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_rz_${i + 1}`,
+          `${pretty} \xB7 Zona ${i + 1} (RZ)`,
+          `{{ ${path}.rz[${i}] | int }}`,
+          "mdi:valve"
+        )
+      );
+    }
+    for (let i = 0; i < b.relay.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_relay_${i + 1}`,
+          `${pretty} \xB7 Rel\xE8 ${i + 1}`,
+          `{{ ${path}.relay[${i}] | int }}`,
+          "mdi:electric-switch"
+        )
+      );
+    }
+    for (let i = 0; i < b.di.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_di_${i + 1}`,
+          `${pretty} \xB7 Ingresso ${i + 1} (DI)`,
+          `{{ ${path}.di[${i}] | int }}`,
+          "mdi:electric-switch-closed"
+        )
+      );
+    }
   }
   for (const [key, um] of Object.entries(io.umodules)) {
     const slug = key.replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
@@ -4241,6 +4277,22 @@ var buildIODiscovery = (ctx, io) => {
         "mdi:gauge"
       )
     );
+  }
+  return msgs;
+};
+var buildLegacySlaveUmoduleCleanup = (ctx, io) => {
+  if (!io?.slaves) return [];
+  const base = `rehau_${ctx.installationSlug}_${ctx.deviceId}`;
+  const msgs = [];
+  for (const key of Object.keys(io.slaves)) {
+    const n = key.replace(/^slave/, "");
+    const um = `umodule${n}`;
+    if (io.umodules[um]) continue;
+    for (let i = 1; i <= 4; i++) {
+      msgs.push({ topic: `${ctx.prefix}/binary_sensor/${base}_${um}_relay_${i}/config`, payload: "" });
+      msgs.push({ topic: `${ctx.prefix}/binary_sensor/${base}_${um}_di_${i}/config`, payload: "" });
+    }
+    msgs.push({ topic: `${ctx.prefix}/sensor/${base}_${um}_ao/config`, payload: "" });
   }
   return msgs;
 };
@@ -4409,7 +4461,7 @@ var MqttBridge = class {
       (r) => `${r.id}:${r.hasLight ? "L" : ""}${r.hasFan ? "F" : ""}${r.hasFlap ? "P" : ""}${r.remoteTemperature !== null ? "R" : ""}`
     ).join("|");
     const io = this.o.store.getIO();
-    const ioSig = io ? `m:${io.master.rz.length}/${io.master.relay.length}/${io.master.di.length}|` + Object.entries(io.umodules).map(([k, v]) => `${k}:${v.relay.length}/${v.di.length}/${v.aiC.length}`).join(",") : "noio";
+    const ioSig = io ? `m:${io.master.rz.length}/${io.master.relay.length}/${io.master.di.length}|` + Object.entries(io.slaves ?? {}).map(([k, b]) => `${k}:${b.rz.length}/${b.relay.length}/${b.di.length}`).join(",") + "|" + Object.entries(io.umodules).map(([k, v]) => `${k}:${v.relay.length}/${v.di.length}/${v.aiC.length}`).join(",") : "noio";
     const opMode = this.o.store.getSystem().operatingMode;
     const season = opMode === "cooling_only" || opMode === "manual_cooling" ? "C" : "H";
     return `${rooms}||${ioSig}||s:${season}`;
@@ -4437,6 +4489,9 @@ var MqttBridge = class {
     };
     const messages = buildAllDiscovery(ctx, this.o.store.listRooms(), this.o.store.getSystem(), this.o.store.getIO());
     for (const m of messages) {
+      this.mqtt.publish(m.topic, m.payload, { retain: true });
+    }
+    for (const m of buildLegacySlaveUmoduleCleanup(ctx, this.o.store.getIO())) {
       this.mqtt.publish(m.topic, m.payload, { retain: true });
     }
     const reason = previous === null ? "initial" : "capabilities-changed";

@@ -1,5 +1,22 @@
 # Changelog
 
+## 6.2.2 — 2026-12-15
+
+- **Slave base I/O in the add-on (#81).** On a multi-base install the
+  add-on now reads each Slave base's zone outputs (RZ), relays and digital
+  inputs, as the firmware bridge does since v0.14.10 (#78). Each Slave gets
+  its own Home Assistant binary sensors (`Slave 1 · Zona 3 (RZ)`,
+  `Slave 2 · Relè 1`, …). They are also in the MQTT `io` topic (`slaves`
+  object) and in `/api/v1/installer/io`. 12-zone bases are read in full
+  (RZ 1–12, 6 relays, 5 DIs), for the master too. Thanks @giansi72.
+- **Fixed: Slave sections read as U-modules.** The I/O parser took every
+  numbered section other than "Master" for a U-module, so "Slave 1" became
+  a fake "Modulo-U 1" holding the Slave's relays and DIs. If a real
+  U-Module 1 was also present, the two sections overwrote each other.
+  On update the bridge removes those fake "Modulo-U N" entities from Home
+  Assistant by itself (only where no real U-Module N exists); no manual
+  cleanup needed.
+
 ## 6.2.1 — 2026-11-14
 
 - **No more "non-numeric value: 'unknown'" errors in Home Assistant (#80).**

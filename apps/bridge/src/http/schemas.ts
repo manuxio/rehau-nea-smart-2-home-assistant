@@ -209,12 +209,16 @@ export const calibrationWriteSchema = z.object({
   rooms: z.array(roomCalibrationSchema).optional(),
 });
 
+const baseIOSchema = z.object({
+  rz: z.array(z.number()),
+  relay: z.array(z.number()),
+  di: z.array(z.number()),
+});
+
 export const ioSchema = z.object({
-  master: z.object({
-    rz: z.array(z.number()),
-    relay: z.array(z.number()),
-    di: z.array(z.number()),
-  }),
+  master: baseIOSchema,
+  /** Slave bases of a multi-base install, keyed "slave1", "slave2", ... */
+  slaves: z.record(z.string(), baseIOSchema).optional(),
   umodules: z.record(
     z.string(),
     z.object({

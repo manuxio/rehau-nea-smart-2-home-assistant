@@ -11,6 +11,7 @@ import type {
   EnergyLevel,
   FirmwareInfo,
   HeatCurveState,
+  BaseIO,
   IOSnapshot,
   RoomCalibration,
   RoomMode,
@@ -436,12 +437,14 @@ export const parseHeatCurve = (html: string): Omit<HeatCurveState, "meta"> => {
 
 export const parseIO = (html: string): IOSnapshot => {
   const $ = cheerio.load(html);
-  const master: IOSnapshot["master"] = { rz: [], relay: [], di: [] };
+  const master: BaseIO = { rz: [], relay: [], di: [] };
+  const slaves: Record<string, BaseIO> = {};
   const umodules: IOSnapshot["umodules"] = {};
 
   // Walk h3 + label nodes in DOM order so each label is attributed to the
-  // module section it sits under.
-  let target: "master" | string | null = null;
+  // module section it sits under. A section is either a base station
+  // (Master / Slave N) or a U-module.
+  let baseData: BaseIO | null = null;
   let umoduleData: IOSnapshot["umodules"][string] | null = null;
 
   const parseList = (text: string): number[] => {
@@ -464,35 +467,44 @@ export const parseIO = (html: string): IOSnapshot => {
     const $el = $(el);
     if (el.type === "tag" && el.name === "h3") {
       const t = $el.text().trim();
-      if (/master/i.test(t)) {
-        target = "master";
-        umoduleData = null;
+      baseData = null;
+      umoduleData = null;
+      // "Master" and "Slave N" are not localised by REHAU (same on the IT,
+      // EN and NL pages). Any other numbered heading is a U-module, whose
+      // prefix IS localised ("Modulo-U N", "U-Module N", ...), so for those
+      // we only rely on the trailing index number.
+      const slave = /^slave\s*(\d+)\s*$/i.exec(t);
+      if (/^master\b/i.test(t)) {
+        baseData = master;
+      } else if (slave) {
+        baseData = { rz: [], relay: [], di: [] };
+        slaves[`slave${slave[1]}`] = baseData;
       } else {
-        // Any other section heading on the I/O page is a U-module. REHAU
-        // labels it "Modulo-U N" in Italian, "U-Module N" in English, etc.
-        // — the only universal signal is the trailing index number, so we
-        // match that instead of the localized prefix.
         const m = /(\d+)\s*$/.exec(t);
         if (m) {
-          const key = `umodule${m[1]}`;
           umoduleData = { relay: [], di: [], aiC: [], aoPct: 0 };
-          umodules[key] = umoduleData;
-          target = key;
+          umodules[`umodule${m[1]}`] = umoduleData;
         }
       }
       return;
     }
     const t = $el.text();
-    if (/RZ\s*1\s*-\s*8/i.test(t) && target === "master") {
-      master.rz = parseList(t);
-    } else if (/RELAY\s*1\s*-\s*4/i.test(t)) {
-      const nums = parseList(t);
-      if (target === "master") master.relay = nums;
-      else if (umoduleData) umoduleData.relay = nums;
-    } else if (/DI\s*1\s*-\s*4/i.test(t)) {
-      const nums = parseList(t);
-      if (target === "master") master.di = nums;
-      else if (umoduleData) umoduleData.di = nums;
+    // Base rows come in ranges whose width depends on the base model:
+    // "RZ 1 - 8" (+ "RZ 9 - 12" on a 12-zone base), "RELAY 1 - 4|6",
+    // "DI 1 - 4|5". Each row fills its own slice of the channel array.
+    const range = /^\s*(RZ|RELAY|DI)\s*(\d+)\s*-\s*(\d+)\s*:/i.exec(t);
+    if (range) {
+      const kind = range[1]!.toLowerCase() as "rz" | "relay" | "di";
+      const from = Number(range[2]);
+      const to = Number(range[3]);
+      const nums = parseList(t).slice(0, Math.max(0, to - from + 1));
+      if (baseData) {
+        const arr = baseData[kind];
+        nums.forEach((n, i) => { arr[from - 1 + i] = n; });
+      } else if (umoduleData && kind !== "rz") {
+        const arr = umoduleData[kind];
+        nums.forEach((n, i) => { arr[from - 1 + i] = n; });
+      }
     } else if (/AI\s*1\s*-\s*4/i.test(t) && umoduleData) {
       umoduleData.aiC = parseAiC(t);
     } else if (/^\s*AO\s*:/i.test(t) && umoduleData) {
@@ -501,7 +513,17 @@ export const parseIO = (html: string): IOSnapshot => {
     }
   });
 
-  return { master, umodules };
+  // Fill any gap a missing row would leave (sparse array → JSON null).
+  const dense = (b: BaseIO): BaseIO => ({
+    rz: Array.from(b.rz, (n) => n ?? 0),
+    relay: Array.from(b.relay, (n) => n ?? 0),
+    di: Array.from(b.di, (n) => n ?? 0),
+  });
+  const out: IOSnapshot = { master: dense(master), umodules };
+  if (Object.keys(slaves).length > 0) {
+    out.slaves = Object.fromEntries(Object.entries(slaves).map(([k, b]) => [k, dense(b)]));
+  }
+  return out;
 };
 
 export const parseSystemInfo = (html: string): SystemInfoSnapshot => {

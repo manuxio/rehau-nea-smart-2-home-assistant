@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseDailyProgram,
   parseDashboard,
+  parseIO,
   parseMessages,
   parseRoomDetail,
   parseRoomList,
@@ -207,5 +208,57 @@ describe("parseRoomSetup — remote sensor", () => {
     expect(out.setpoints.normalH).toBe(22);
     expect(out.setpoints.reducedH).toBe(18);
     expect(out.setpoints.maxH).toBe(26);
+  });
+});
+
+describe("parseIO", () => {
+  it("parses master, slave bases and a 12-zone base (#78, #81)", () => {
+    const out = parseIO(read("installer-inputoutput-multibase-nl.html"));
+    expect(out.master).toEqual({
+      rz: [0, 0, 0, 0, 0, 0, 0, 0],
+      relay: [0, 0, 0, 0],
+      di: [0, 0, 0, 0],
+    });
+    expect(out.slaves).toEqual({
+      slave1: { rz: [0, 1, 0, 0, 0, 0, 0, 0], relay: [0, 0, 0, 0], di: [0, 0, 0, 0] },
+      slave2: {
+        rz: [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0],
+        relay: [0, 0, 0, 0, 0, 0],
+        di: [0, 0, 0, 0, 0],
+      },
+    });
+    // Slave sections must not be mistaken for U-modules.
+    expect(out.umodules).toEqual({});
+  });
+
+  it("keeps U-modules apart from slave bases with the same index", () => {
+    const html = `
+      <h3 class="textCenter">Master</h3>
+      <label class="textCenter">RZ 1 - 8: 1 0 0 0 0 0 0 1 </label>
+      <label class="textCenter">RELAY 1 - 4: 1 0 0 0 </label>
+      <label class="textCenter">DI 1 - 4: 0 0 0 1 </label>
+      <h3 class="textCenter">Slave 1</h3>
+      <label class="textCenter">RZ 1 - 8: 0 1 1 0 0 0 0 0 </label>
+      <label class="textCenter">RELAY 1 - 4: 0 1 0 0 </label>
+      <label class="textCenter">DI 1 - 4: 1 0 0 0 </label>
+      <h3 class="textCenter">Modulo-U 1</h3>
+      <label class="textCenter">RELAY 1 - 4: 0 0 1 0 </label>
+      <label class="textCenter">DI 1 - 4: 0 0 0 0 </label>
+      <label class="textCenter">AI 1 - 4: 14.2°C 17.8°C --°C --°C </label>
+      <label class="textCenter">AO : 35 %</label>`;
+    const out = parseIO(html);
+    expect(out.master.rz).toEqual([1, 0, 0, 0, 0, 0, 0, 1]);
+    expect(out.slaves).toEqual({
+      slave1: { rz: [0, 1, 1, 0, 0, 0, 0, 0], relay: [0, 1, 0, 0], di: [1, 0, 0, 0] },
+    });
+    expect(out.umodules).toEqual({
+      umodule1: { relay: [0, 0, 1, 0], di: [0, 0, 0, 0], aiC: [14.2, 17.8, null, null], aoPct: 35 },
+    });
+  });
+
+  it("omits slaves on a single-base install", () => {
+    const out = parseIO(`<h3 class="textCenter">Master</h3>
+      <label class="textCenter">RZ 1 - 8: 0 0 0 0 0 0 0 0 </label>`);
+    expect(out.slaves).toBeUndefined();
   });
 });

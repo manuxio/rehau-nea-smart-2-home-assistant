@@ -5,7 +5,7 @@
 // (off ↔ standby, heat ↔ normal/reduced, auto ↔ program/override) and also
 // expose REHAU's native mode as a preset so power users see the truth.
 
-import type { IOSnapshot, Room, SystemState } from "@rehau/types";
+import type { BaseIO, IOSnapshot, Room, SystemState } from "@rehau/types";
 import type { Topics } from "./topics.js";
 
 export interface DiscoveryContext {
@@ -484,10 +484,11 @@ export const buildAlarmsCountSensor = (ctx: DiscoveryContext): DiscoveryMessage 
 });
 
 /**
- * Discovery for every I/O channel on the master + each U-module:
- *   • master RZ 1..8 → binary_sensor (zone relays)
- *   • master RELAY 1..4 → binary_sensor
- *   • master DI 1..4 → binary_sensor
+ * Discovery for every I/O channel on the master, each slave base and each
+ * U-module:
+ *   • base (master / slaveN) RZ 1..8|12 → binary_sensor (zone relays)
+ *   • base RELAY 1..4|6 → binary_sensor
+ *   • base DI 1..4|5 → binary_sensor
  *   • umodule RELAY 1..4 → binary_sensor
  *   • umodule DI 1..4 → binary_sensor
  *   • umodule AI 1..4 → sensor (°C, may be null)
@@ -551,38 +552,51 @@ export const buildIODiscovery = (
     },
   });
 
-  // Master RZ (zone-actuator relays) — show only as many as the device reports.
-  for (let i = 0; i < io.master.rz.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_rz_${i + 1}`,
-        `Master · Zona ${i + 1} (RZ)`,
-        `{{ value_json.master.rz[${i}] | int }}`,
-        "mdi:valve",
-      ),
-    );
-  }
-  // Master RELAY 1..4
-  for (let i = 0; i < io.master.relay.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_relay_${i + 1}`,
-        `Master · Relè ${i + 1}`,
-        `{{ value_json.master.relay[${i}] | int }}`,
-        "mdi:electric-switch",
-      ),
-    );
-  }
-  // Master DI 1..4
-  for (let i = 0; i < io.master.di.length; i++) {
-    msgs.push(
-      binarySensor(
-        `master_di_${i + 1}`,
-        `Master · Ingresso ${i + 1} (DI)`,
-        `{{ value_json.master.di[${i}] | int }}`,
-        "mdi:electric-switch-closed",
-      ),
-    );
+  // Base stations: the master, then each slave of a multi-base install.
+  // RZ (zone-actuator relays), RELAY and DI — as many channels as the device
+  // reports (8 or 12 RZ, 4 or 6 relays, 4 or 5 DIs depending on the model).
+  const bases: [string, string, string, BaseIO][] = [
+    ["master", "Master", "value_json.master", io.master],
+    ...Object.entries(io.slaves ?? {}).map(
+      ([key, b]): [string, string, string, BaseIO] => [
+        key.replace(/[^A-Za-z0-9]+/g, "_").toLowerCase(),
+        key.replace(/^slave/, "Slave "),
+        `value_json.slaves['${key}']`,
+        b,
+      ],
+    ),
+  ];
+  for (const [slug, pretty, path, b] of bases) {
+    for (let i = 0; i < b.rz.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_rz_${i + 1}`,
+          `${pretty} · Zona ${i + 1} (RZ)`,
+          `{{ ${path}.rz[${i}] | int }}`,
+          "mdi:valve",
+        ),
+      );
+    }
+    for (let i = 0; i < b.relay.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_relay_${i + 1}`,
+          `${pretty} · Relè ${i + 1}`,
+          `{{ ${path}.relay[${i}] | int }}`,
+          "mdi:electric-switch",
+        ),
+      );
+    }
+    for (let i = 0; i < b.di.length; i++) {
+      msgs.push(
+        binarySensor(
+          `${slug}_di_${i + 1}`,
+          `${pretty} · Ingresso ${i + 1} (DI)`,
+          `{{ ${path}.di[${i}] | int }}`,
+          "mdi:electric-switch-closed",
+        ),
+      );
+    }
   }
 
   // Each U-module: relays, DIs, AIs (°C), AO (%).
@@ -646,6 +660,34 @@ export const buildIODiscovery = (
     );
   }
 
+  return msgs;
+};
+
+/**
+ * Up to 6.2.1 the I/O parser read every "Slave N" section as a U-module, so
+ * HA got a fake "Modulo-U N" (relays 1-4, DIs 1-4, AO) holding the slave's
+ * signals (#81). Those retained discovery configs outlive the fix and keep
+ * the entities around with frozen values. For every slave that has no real
+ * U-module with the same index, clear them (empty retained payload = HA
+ * removes the entity). Idempotent; harmless when they were never published.
+ */
+export const buildLegacySlaveUmoduleCleanup = (
+  ctx: DiscoveryContext,
+  io: IOSnapshot | null,
+): DiscoveryMessage[] => {
+  if (!io?.slaves) return [];
+  const base = `rehau_${ctx.installationSlug}_${ctx.deviceId}`;
+  const msgs: DiscoveryMessage[] = [];
+  for (const key of Object.keys(io.slaves)) {
+    const n = key.replace(/^slave/, "");
+    const um = `umodule${n}`;
+    if (io.umodules[um]) continue;
+    for (let i = 1; i <= 4; i++) {
+      msgs.push({ topic: `${ctx.prefix}/binary_sensor/${base}_${um}_relay_${i}/config`, payload: "" });
+      msgs.push({ topic: `${ctx.prefix}/binary_sensor/${base}_${um}_di_${i}/config`, payload: "" });
+    }
+    msgs.push({ topic: `${ctx.prefix}/sensor/${base}_${um}_ao/config`, payload: "" });
+  }
   return msgs;
 };
 
